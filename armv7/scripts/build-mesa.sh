@@ -33,6 +33,7 @@ for p in "$ARMV7_DIR"/patches/mesa/*.patch; do
     log "Patch $(basename "$p")"
     git -C "$SRC" apply "$p"
 done
+retarget "$SRC"
 
 # pkg-config für armhf
 mkdir -p "$BUILD_DIR/bin"

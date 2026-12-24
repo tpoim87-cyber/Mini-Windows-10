@@ -20,6 +20,7 @@ for p in "$ARMV7_DIR"/patches/box86/*.patch; do
     log "Patch $(basename "$p")"
     patch -s -p1 --no-backup-if-mismatch < "$p"
 done
+retarget "$SRC"
 
 # Debian/Ubuntu-armhf-Compiler mit 64-Bit-time_t als Vorgabe (Ubuntu 24.04) zurück auf das
 # klassische 32-Bit-ABI stellen: Box86 reicht Strukturen des i386-Gasts 1:1 an die armhf-libc

@@ -25,6 +25,7 @@ for p in "$ARMV7_DIR"/patches/wine/*.patch; do
     log "Patch $(basename "$p")"
     git -C "$SRC" apply "$p"
 done
+retarget "$SRC"
 
 log "Konfigurieren"
 rm -rf "$BUILD" && mkdir -p "$BUILD" && cd "$BUILD"

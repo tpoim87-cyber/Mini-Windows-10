@@ -18,6 +18,7 @@ log "Quellen holen"
 git_fetch "$GLIBC_REPO" "$GLIBC_TAG" "$SRC"
 git_fetch "$TERMUX_GLIBC_REPO" "$TERMUX_GLIBC_COMMIT" "$TERMUX"
 git_fetch "$WINLATOR_REPO" "$WINLATOR_COMMIT" "$WINLATOR"
+retarget "$WINLATOR/glibc_patches"
 PKG="$TERMUX/gpkg/glibc"
 
 log "Termux-Patches anwenden"

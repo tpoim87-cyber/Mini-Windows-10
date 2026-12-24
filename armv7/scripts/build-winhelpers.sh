@@ -52,6 +52,7 @@ for p in "$ARMV7_DIR"/patches/wfm/*.patch; do
     log "Patch $(basename "$p")"
     git -C "$WFM" apply "$p"
 done
+retarget "$WFM"
 B="$BUILD_DIR/wfm"; rm -rf "$B" && mkdir -p "$B"
 for c in "$WFM"/src/*.c; do
     $MINGW-gcc -O2 -std=c99 -DUNICODE -D_UNICODE -DCOBJMACROS -DWINVER=0x0600 -Wall \
