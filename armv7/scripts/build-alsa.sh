@@ -37,6 +37,7 @@ cp -a "$BUILD/inst$ROOT_PREFIX/usr/share/alsa" "$DEST/usr/share/"
 cp -a "$BUILD/inst$ROOT_PREFIX/usr/include" "$BUILD/sdk/"
 
 log "ALSA-Plugin android_aserver"
+retarget "$WINLATOR/android_alsa"
 $TARGET-gcc -O2 -Wall -fPIC -DPIC -shared $NO_T64 -march=armv7-a -mfpu=neon -mfloat-abi=hard \
     -I"$BUILD/sdk/include" -I"$WINLATOR/android_alsa/include" \
     -o "$DEST/usr/lib/alsa-lib/libasound_module_pcm_android_aserver.so" \

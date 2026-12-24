@@ -11,6 +11,8 @@ if (!['arm64', 'armv7hybrid', 'armv7'].contains(winlatorArch)) {
 }
 def appAbi = winlatorArch == 'arm64' ? 'arm64-v8a' : 'armeabi-v7a'
 def x86Only = winlatorArch == 'armv7'
+// Application ID of the armv7 build comes from armv7/app-id; other variants stay com.winlator
+def appId = x86Only ? rootProject.file('armv7/app-id').text.trim() : 'com.winlator'
 // Für 32 Bit vorgebaute JNI-Bibliotheken (FluidSynth, PulseAudio) und Assets liegen getrennt
 // vom Original, damit dessen Dateien unverändert bleiben (siehe armv7/README.md).
 def armv7Dir = file('src/armv7')
@@ -20,7 +22,7 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.winlator'
+        applicationId appId
         // 32 Bit: ab Android 7.0 (API 24); was erst ab 8.0 geht (AHardwareBuffer, Pointer-Capture,
         // @CriticalNative, Benachrichtigungskanäle) wird zur Laufzeit geprüft
         minSdkVersion(appAbi == 'arm64-v8a' ? 26 : 24)
@@ -34,6 +36,7 @@ android {
         externalNativeBuild {
             cmake {
                 arguments "-DWINLATOR_ARCH=${winlatorArch}",
+                          "-DWINLATOR_APP_ID=${appId}",
                           "-DWINLATOR_JNILIBS_DIR=" + (appAbi == 'arm64-v8a' ? file('src/main/jniLibs').path : new File(armv7Dir, 'jniLibs').path)
             }
         }

@@ -1,11 +1,17 @@
 # Gemeinsame Einstellungen für den 32-Bit-Unterbau (armv7/armhf + i386-Wine).
 # Wird von allen Bauskripten eingebunden: . "$(dirname "$0")/env.sh"
 
-# Ziel-Präfix auf dem Gerät (fest eingebrannt in ld.so, ICD-Dateien usw.)
-export ROOT_PREFIX=/data/data/com.winlator/files/rootfs
-
 # Arbeitsordner (über Umgebung überschreibbar)
 export ARMV7_DIR="${ARMV7_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+
+# Application ID of the armv7 app: single source is armv7/app-id
+APP_ID="$(tr -d '[:space:]' < "$ARMV7_DIR/app-id")"
+[ -n "$APP_ID" ] || { echo "armv7/app-id is missing or empty"; exit 1; }
+export APP_ID
+
+# Ziel-Präfix auf dem Gerät (fest eingebrannt in ld.so, ICD-Dateien usw.)
+export ROOT_PREFIX=/data/data/$APP_ID/files/rootfs
+
 export WORK_DIR="${WORK_DIR:-$ARMV7_DIR/work}"
 export SRC_DIR="${SRC_DIR:-$WORK_DIR/src}"
 export BUILD_DIR="${BUILD_DIR:-$WORK_DIR/build}"
@@ -65,4 +71,10 @@ git_fetch() {
         git -C "$dir" fetch -q --filter=blob:none origin
     fi
     git -C "$dir" checkout -q --force FETCH_HEAD 2>/dev/null || git -C "$dir" checkout -q --force "$ref"
+}
+
+# retarget <file|dir>...: replace the hardcoded upstream data path in text files
+retarget() {
+    { grep -rlIF --exclude-dir=.git '/data/data/com.winlator/' "$@" || true; } |
+        xargs -r -d '\n' sed -i "s#/data/data/com\.winlator/#/data/data/$APP_ID/#g"
 }

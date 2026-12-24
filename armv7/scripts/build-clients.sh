@@ -29,6 +29,7 @@ git_fetch "$GLADIO_REPO" "$GLADIO_COMMIT" "$SRC"
 cd "$SRC" && git checkout -q --force . && git clean -qfdx
 # Anpassungen an den Server der App (Protokoll, glXGetProcAddressARB, glLightModelfv, ...):
 python3 -I "$ARMV7_DIR/scripts/patch-gladio-client.py" "$SRC"
+retarget "$SRC"
 cmake_cross "$SRC" "$BUILD_DIR/gladio"
 DEST="$STAGE_DIR/gladio"; rm -rf "$DEST" && mkdir -p "$DEST/usr/lib"
 install -m755 "$BUILD_DIR/gladio/libGL.so" "$DEST/usr/lib/libGL.so.1.7.0"
@@ -50,6 +51,7 @@ if ! echo '#include <X11/Xlib.h>' | $TARGET-gcc -E -x c - >/dev/null 2>&1; then
     mkdir -p "$BUILD_DIR/x11inc" && ln -sfn /usr/include/X11 "$BUILD_DIR/x11inc/X11"
     INC="$INC -I$BUILD_DIR/x11inc"
 fi
+retarget "$SRC"
 cmake_cross "$SRC" "$BUILD_DIR/vortek" "$INC"
 DEST="$STAGE_DIR/vortek"; rm -rf "$DEST" && mkdir -p "$DEST/usr/lib" "$DEST/usr/share/vulkan/icd.d"
 install -m755 "$BUILD_DIR/vortek/libvulkan_vortek.so" "$DEST/usr/lib/libvulkan_vortek.so"

@@ -50,6 +50,7 @@ U="$TMP/upstream"; mkdir -p "$U"
 zstd -dc "$UPSTREAM/rootfs.tzst" | tar -C "$U" -xf - --wildcards \
     './etc/fonts*' './etc/pulse*' './etc/resolv.conf' './usr/share/fontconfig*' './usr/share/xml*' \
     './usr/lib/locale/*'
+retarget "$U"    # fonts.conf and pulse/client.conf contain the upstream path
 cp -a "$U/." "$R/"
 
 # glibc (ohne Entwicklerdateien)
@@ -120,6 +121,13 @@ cp -a "$STAGE_DIR/winhelpers/." "$P/"
 mkdir -p "$P/usr/lib/alsa-lib" && cp -a "$STAGE_DIR/alsa/usr/lib/alsa-lib/." "$P/usr/lib/alsa-lib/"
 BAD="$(find "$P" -type f -exec file {} + | grep -E 'PE32\+|x86-64|aarch64' || true)"
 [ -z "$BAD" ] || { echo "64-Bit-Dateien in rootfs_patches:"; echo "$BAD"; exit 1; }
+
+# with another application ID no file may still point into com.winlator
+if [ "$APP_ID" != com.winlator ]; then
+    TREES=("$R" "$P" "$STAGE_DIR/pattern" "$STAGE_DIR"/{box86,mesa-virgl,mesa-zink,gladio,vortek})
+    LEFT="$({ grep -rlaF '/data/data/com.winlator/' "${TREES[@]}" || true; find "${TREES[@]}" -type l -lname '*/com.winlator/*'; })"
+    [ -z "$LEFT" ] || { echo "old data path left in:"; echo "$LEFT"; exit 1; }
+fi
 
 log "Assets packen (zstd -$LEVEL)"
 pack "$R" "$ASSETS/rootfs.tzst"
