@@ -1,0 +1,1240 @@
+diff --git a/programs/explorer/desktop.c b/programs/explorer/desktop.c
+index 6ef7cf5..8c17c88 100755
+--- a/programs/explorer/desktop.c
++++ b/programs/explorer/desktop.c
+@@ -1338,7 +1338,11 @@ void manage_desktop( WCHAR *arg )
+     if (hwnd)
+     {
+         TRACE( "desktop message loop starting on hwnd %p\n", hwnd );
+-        while (GetMessageW( &msg, 0, 0, 0 )) DispatchMessageW( &msg );
++        while (GetMessageW( &msg, 0, 0, 0 ))
++        {
++            TranslateMessage( &msg ); /* typing in the start panel search box */
++            DispatchMessageW( &msg );
++        }
+         TRACE( "desktop message loop exiting for hwnd %p\n", hwnd );
+     }
+ 
+diff --git a/programs/explorer/startmenu.c b/programs/explorer/startmenu.c
+old mode 100755
+new mode 100644
+index bccbf90..f6aa988
+--- a/programs/explorer/startmenu.c
++++ b/programs/explorer/startmenu.c
+@@ -16,465 +16,374 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++/* Mini Windows 10: the popup menu is replaced by a start panel with search and tiles */
++
+ #define COBJMACROS
++#include <stdlib.h>
++#include <string.h>
+ #include <windows.h>
+ #include <shellapi.h>
+-#include <shlguid.h>
+ #include <shlobj.h>
+ #include <shlwapi.h>
+ #include <shobjidl.h>
+-#include "wine/debug.h"
+-#include "wine/list.h"
+ #include "explorer_private.h"
+ #include "resource.h"
+ 
+-WINE_DEFAULT_DEBUG_CHANNEL(explorer);
+-
+-struct menu_item
+-{
+-    struct list entry;
+-    LPWSTR displayname;
+-
+-    /* parent information */
+-    struct menu_item* parent;
+-    LPITEMIDLIST pidl; /* relative to parent; absolute if parent->pidl is NULL */
+-
+-    /* folder information */
+-    IShellFolder* folder;
+-    struct menu_item* base;
+-    HMENU menuhandle;
+-    BOOL menu_filled;
+-    HBITMAP hbitmap;
+-};
+-
+-static struct list items = LIST_INIT(items);
+-
+-static struct menu_item root_menu;
+-static struct menu_item public_startmenu;
+-static struct menu_item user_startmenu;
+-
+ extern IShellLinkW *load_shelllink(const WCHAR *path);
+ extern HICON extract_icon(IShellLinkW *link, BOOL large_icon);
+ 
+-#define MENU_ID_RUN 1
+-#define MENU_ID_EXIT 2
++#define PANEL_WIDTH 620
++#define PANEL_HEIGHT 440
++#define RAIL_WIDTH 48
++#define LIST_WIDTH 230
++#define SEARCH_HEIGHT 40
++#define ROW_HEIGHT 34
++#define WHEEL_STEP 68
++#define BUILTIN_DIR L"Z:\\opt\\wine\\lib\\wine\\i386-windows\\"
++#define HEADER_HEIGHT 26
++#define TILE_COLUMNS 3
++#define TILE_HEIGHT 88
++#define TILE_GAP 6
++#define RAIL_ITEMS 4
++#define MAX_APPS 256
++
++struct app
++{
++    WCHAR path[MAX_PATH];
++    WCHAR name[64];
++    WCHAR target[MAX_PATH], args[128]; /* to find the same program behind another shortcut */
++    HICON small_icon, large_icon;
++};
+ 
+-static ULONG copy_pidls(struct menu_item* item, LPITEMIDLIST dest)
++static struct app *apps;
++static int app_count;
++/* values >= 0 are app indexes, negative values are letter headers */
++static int rows[MAX_APPS * 2];
++static int row_count, selected;
++/* scroll positions in pixels: 0 = app list, 1 = tiles */
++static int scroll_pos[2], scroll_target[2];
++static int press_y, press_scroll, press_column;
++static BOOL pressed, dragged;
++static RECT start_button;
++static WCHAR query[32];
++static HWND panel;
++static HICON rail_icons[RAIL_ITEMS];
++
++static void try_icons(struct app *app, const WCHAR *file)
+ {
+-    ULONG item_size;
+-    ULONG bytes_copied = 2;
++    if (!app->small_icon) ExtractIconExW(file, 0, NULL, &app->small_icon, 1);
++    if (!app->large_icon) ExtractIconExW(file, 0, &app->large_icon, NULL, 1);
++}
+ 
+-    if (item->parent->pidl)
++static void add_app(const WCHAR *path, const WCHAR *file_name)
++{
++    struct app *app = &apps[app_count];
++    WCHAR raw[MAX_PATH], builtin[MAX_PATH];
++    IShellLinkW *link;
++    int i;
++
++    memset(app, 0, sizeof(*app));
++    lstrcpynW(app->name, file_name, ARRAY_SIZE(app->name));
++    PathRemoveExtensionW(app->name);
++    lstrcpyW(app->path, path);
++
++    if (!(link = load_shelllink(path))) return;
++    raw[0] = 0;
++    IShellLinkW_GetPath(link, raw, ARRAY_SIZE(raw), NULL, SLGP_RAWPATH);
++    ExpandEnvironmentStringsW(raw, app->target, ARRAY_SIZE(app->target));
++    IShellLinkW_GetArguments(link, app->args, ARRAY_SIZE(app->args));
++
++    /* the file manager has one name everywhere */
++    if (!app->args[0] && !lstrcmpiW(PathFindFileNameW(app->target), L"wfm.exe")) lstrcpyW(app->name, L"This PC");
++
++    for (i = 0; i < app_count; i++)
+     {
+-        bytes_copied = copy_pidls(item->parent, dest);
++        if (!lstrcmpiW(apps[i].name, app->name) ||
++            (app->target[0] && !lstrcmpiW(apps[i].target, app->target) && !lstrcmpiW(apps[i].args, app->args)))
++        {
++            IShellLinkW_Release(link);
++            return;
++        }
+     }
+ 
+-    item_size = ILGetSize(item->pidl);
+-
+-    if (dest)
+-        memcpy(((char*)dest) + bytes_copied - 2, item->pidl, item_size);
+-
+-    return bytes_copied + item_size - 2;
++    /* real icons only: the shortcut's, the program's, then Wine's own copy of a builtin program */
++    app->small_icon = extract_icon(link, FALSE);
++    app->large_icon = extract_icon(link, TRUE);
++    IShellLinkW_Release(link);
++    if (app->target[0])
++    {
++        try_icons(app, app->target);
++        if (lstrlenW(PathFindFileNameW(app->target)) < 200)
++        {
++            wsprintfW(builtin, L"%s%s", BUILTIN_DIR, PathFindFileNameW(app->target));
++            try_icons(app, builtin);
++        }
++    }
++    app_count++;
+ }
+ 
+-static LPITEMIDLIST build_pidl(struct menu_item* item)
++static void scan_folder(const WCHAR *dir, int depth)
+ {
+-    ULONG length;
+-    LPITEMIDLIST result;
+-
+-    length = copy_pidls(item, NULL);
+-
+-    result = CoTaskMemAlloc(length);
+-
+-    copy_pidls(item, result);
+-
+-    return result;
++    WIN32_FIND_DATAW data;
++    WCHAR path[MAX_PATH];
++    HANDLE find;
++
++    if (lstrlenW(dir) + 3 >= MAX_PATH) return;
++    wsprintfW(path, L"%s\\*", dir);
++    if ((find = FindFirstFileW(path, &data)) == INVALID_HANDLE_VALUE) return;
++    do
++    {
++        if (data.cFileName[0] == '.') continue;
++        if (lstrlenW(dir) + lstrlenW(data.cFileName) + 2 >= MAX_PATH) continue;
++        wsprintfW(path, L"%s\\%s", dir, data.cFileName);
++        if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
++        {
++            if (depth < 4) scan_folder(path, depth + 1);
++        }
++        else if (app_count < MAX_APPS && !lstrcmpiW(PathFindExtensionW(data.cFileName), L".lnk"))
++            add_app(path, data.cFileName);
++    } while (FindNextFileW(find, &data));
++    FindClose(find);
+ }
+ 
+-static void exec_item(struct menu_item* item)
++static int __cdecl compare_apps(const void *a, const void *b)
+ {
+-    LPITEMIDLIST abs_pidl;
+-    SHELLEXECUTEINFOW sei;
+-
+-    abs_pidl = build_pidl(item);
+-
+-    ZeroMemory(&sei, sizeof(sei));
+-    sei.cbSize = sizeof(sei);
+-    sei.fMask = SEE_MASK_IDLIST;
+-    sei.nShow = SW_SHOWNORMAL;
+-    sei.lpIDList = abs_pidl;
+-
+-    ShellExecuteExW(&sei);
+-
+-    CoTaskMemFree(abs_pidl);
++    return lstrcmpiW(((const struct app *)a)->name, ((const struct app *)b)->name);
+ }
+ 
+-static HRESULT pidl_to_shellfolder(LPITEMIDLIST pidl, LPWSTR *displayname, IShellFolder **out_folder)
++static void load_apps(void)
+ {
+-    IShellFolder* parent_folder=NULL;
+-    LPCITEMIDLIST relative_pidl=NULL;
+-    STRRET strret;
+-    HRESULT hr;
+-
+-    hr = SHBindToParent(pidl, &IID_IShellFolder, (void**)&parent_folder, &relative_pidl);
+-
+-    if (displayname)
+-    {
+-        if (SUCCEEDED(hr))
+-            hr = IShellFolder_GetDisplayNameOf(parent_folder, relative_pidl, SHGDN_INFOLDER, &strret);
+-
+-        if (SUCCEEDED(hr))
+-            hr = StrRetToStrW(&strret, NULL, displayname);
+-    }
+-
+-    if (SUCCEEDED(hr))
+-        hr = IShellFolder_BindToObject(parent_folder, relative_pidl, NULL, &IID_IShellFolder, (void**)out_folder);
+-
+-    if (parent_folder)
+-        IShellFolder_Release(parent_folder);
+-
+-    return hr;
++    static const int folders[] = { CSIDL_STARTMENU, CSIDL_COMMON_STARTMENU,
++                                   CSIDL_DESKTOPDIRECTORY, CSIDL_COMMON_DESKTOPDIRECTORY };
++    WCHAR path[MAX_PATH];
++    int i;
++
++    app_count = 0;
++    if (!(apps = calloc(MAX_APPS, sizeof(*apps)))) return;
++    for (i = 0; i < ARRAY_SIZE(folders); i++)
++        if (SUCCEEDED(SHGetFolderPathW(NULL, folders[i], NULL, 0, path))) scan_folder(path, 0);
++    qsort(apps, app_count, sizeof(*apps), compare_apps);
+ }
+ 
+-static BOOL shell_folder_is_empty(IShellFolder* folder)
++/* instant search: rebuild the visible rows from the typed text */
++static void filter_apps(void)
+ {
+-    IEnumIDList* enumidl;
+-    LPITEMIDLIST pidl=NULL;
++    WCHAR letter, previous = 0;
++    int i;
+ 
+-    if (IShellFolder_EnumObjects(folder, NULL, SHCONTF_NONFOLDERS, &enumidl) == S_OK)
++    row_count = 0;
++    scroll_pos[0] = scroll_target[0] = 0;
++    selected = -1;
++    for (i = 0; i < app_count; i++)
+     {
+-        if (IEnumIDList_Next(enumidl, 1, &pidl, NULL) == S_OK)
++        if (query[0])
+         {
+-            CoTaskMemFree(pidl);
+-            IEnumIDList_Release(enumidl);
+-            return FALSE;
++            if (!StrStrIW(apps[i].name, query)) continue;
++            if (selected < 0) selected = row_count;
+         }
+-
+-        IEnumIDList_Release(enumidl);
+-    }
+-
+-    if (IShellFolder_EnumObjects(folder, NULL, SHCONTF_FOLDERS, &enumidl) == S_OK)
+-    {
+-        BOOL found = FALSE;
+-        IShellFolder *child_folder;
+-
+-        while (!found && IEnumIDList_Next(enumidl, 1, &pidl, NULL) == S_OK)
++        else
+         {
+-            if (IShellFolder_BindToObject(folder, pidl, NULL, &IID_IShellFolder, (void *)&child_folder) == S_OK)
+-            {
+-                if (!shell_folder_is_empty(child_folder))
+-                    found = TRUE;
+-
+-                IShellFolder_Release(child_folder);
+-            }
+-
+-            CoTaskMemFree(pidl);
++            letter = (WCHAR)(ULONG_PTR)CharUpperW((WCHAR *)(ULONG_PTR)apps[i].name[0]);
++            if (letter != previous) rows[row_count++] = -(int)letter;
++            previous = letter;
+         }
+-
+-        IEnumIDList_Release(enumidl);
+-
+-        if (found)
+-            return FALSE;
++        rows[row_count++] = i;
+     }
+-
+-    return TRUE;
+ }
+ 
+-static HBITMAP icon_to_bitmap(HICON hicon) 
++static void fill(HDC hdc, int left, int top, int right, int bottom, COLORREF color)
+ {
+-    ICONINFO iconInfo;
+-    BITMAP bitmapInfo;
+-    HBITMAP hbitmap;
+-    HBITMAP hOldBitmap;
+-    HDC hdc = NULL;
+     RECT rect;
+ 
+-    GetIconInfo(hicon, &iconInfo);
+-    GetObjectW(iconInfo.hbmColor, sizeof(BITMAP), &bitmapInfo);
+-
+-    hdc = CreateCompatibleDC(NULL);
+-    hbitmap = CreateBitmap(bitmapInfo.bmWidth, bitmapInfo.bmHeight, 1, 32, NULL);
+-    hOldBitmap = SelectObject(hdc, hbitmap);
+-
+-    SetRect(&rect, 0, 0, bitmapInfo.bmWidth, bitmapInfo.bmHeight);
+-    FillRect(hdc, &rect, (HBRUSH)(COLOR_MENU + 1));
+-    DrawIconEx(hdc, 0, 0, hicon, bitmapInfo.bmWidth, bitmapInfo.bmHeight, 0, 0, DI_NORMAL);
+-
+-    SelectObject(hdc, hOldBitmap);
+-    DeleteDC(hdc);
+-    DestroyIcon(hicon);
+-    return hbitmap;
++    SetRect(&rect, left, top, right, bottom);
++    SetDCBrushColor(hdc, color);
++    FillRect(hdc, &rect, GetStockObject(DC_BRUSH));
+ }
+ 
+-static int get_icon_index(WCHAR *name, BOOL folder)
++static void text(HDC hdc, int left, int top, int right, int bottom, const WCHAR *str,
++                 COLORREF color, UINT flags)
+ {
+-    int iconIndex;
+-
+-    if (!lstrcmpW(L"Control Panel", name))
+-    {
+-        iconIndex = 36;
+-    }
+-    else if (!lstrcmpW(L"Programs", name))
+-    {
+-        iconIndex = 513;
+-    }
+-    else if (!lstrcmpW(L"Internet Settings", name))
+-    {
+-        iconIndex = 14;
+-    }
+-    else if (!lstrcmpW(L"System Tools", name))
+-    {
+-        iconIndex = 37;
+-    }
+-    else if (!lstrcmpW(L"Game Controllers", name))
+-    {
+-        iconIndex = 514;
+-    }
+-    else if (!lstrcmpW(L"Add/Remove Programs", name))
+-    {
+-        iconIndex = 148;
+-    }
+-    else if (!lstrcmpW(L"Display Settings", name))
+-    {
+-        iconIndex = 177;
+-    }
+-    else
+-    {
+-        iconIndex = folder ? 4 : 30;
+-    }
++    RECT rect;
+ 
+-    return -iconIndex;
++    SetRect(&rect, left, top, right, bottom);
++    SetTextColor(hdc, color);
++    DrawTextW(hdc, str, -1, &rect, flags | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+ }
+ 
+-/* add an individual file or folder to the menu, takes ownership of pidl */
+-static struct menu_item* add_shell_item(struct menu_item* parent, LPITEMIDLIST pidl)
++static int row_height(int row)
+ {
+-    struct menu_item* item;
+-    MENUITEMINFOW mii;
+-    HMENU parent_menu;
+-    int existing_item_count, i;
+-    BOOL match = FALSE;
+-    SFGAOF flags;
+-
+-    item = calloc( 1, sizeof(struct menu_item) );
+-
+-    if (parent->pidl == NULL)
+-    {
+-        pidl_to_shellfolder(pidl, &item->displayname, &item->folder);
+-    }
+-    else
+-    {
+-        STRRET strret;
+-
+-        if (SUCCEEDED(IShellFolder_GetDisplayNameOf(parent->folder, pidl, SHGDN_INFOLDER, &strret)))
+-            StrRetToStrW(&strret, NULL, &item->displayname);
+-
+-        flags = SFGAO_FOLDER;
+-        IShellFolder_GetAttributesOf(parent->folder, 1, (LPCITEMIDLIST*)&pidl, &flags);
++    return rows[row] < 0 ? HEADER_HEIGHT : ROW_HEIGHT;
++}
+ 
+-        if (flags & SFGAO_FOLDER)
+-            IShellFolder_BindToObject(parent->folder, pidl, NULL, &IID_IShellFolder, (void *)&item->folder);
+-    }
++static int tile_columns(int width)
++{
++    int columns = (width - RAIL_WIDTH - LIST_WIDTH - TILE_GAP) / 112;
+ 
+-    if (item->folder && shell_folder_is_empty(item->folder))
+-    {
+-        IShellFolder_Release(item->folder);
+-        free( item->displayname );
+-        free( item );
+-        CoTaskMemFree(pidl);
+-        return NULL;
+-    }
++    return columns > TILE_COLUMNS ? TILE_COLUMNS : columns;
++}
+ 
+-    parent_menu = parent->menuhandle;
++static void get_tile_rect(int index, int width, RECT *rect)
++{
++    int left = RAIL_WIDTH + LIST_WIDTH + TILE_GAP, columns = tile_columns(width);
++    int tile_width = (width - left) / columns - TILE_GAP;
+ 
+-    item->parent = parent;
+-    item->pidl = pidl;
+-    item->hbitmap = NULL;
++    rect->left = left + (index % columns) * (tile_width + TILE_GAP);
++    rect->top = SEARCH_HEIGHT + (index / columns) * (TILE_HEIGHT + TILE_GAP) - scroll_pos[1];
++    rect->right = rect->left + tile_width;
++    rect->bottom = rect->top + TILE_HEIGHT;
++}
+ 
+-    existing_item_count = GetMenuItemCount(parent_menu);
+-    mii.cbSize = sizeof(mii);
+-    mii.fMask = MIIM_SUBMENU|MIIM_DATA;
++static int content_height(HWND hwnd, int column)
++{
++    RECT client;
++    int i, height = 0, columns;
+ 
+-    /* search for an existing menu item with this name or the spot to insert this item */
+-    if (parent->pidl != NULL)
++    if (!column)
+     {
+-        for (i=0; i<existing_item_count; i++)
+-        {
+-            struct menu_item* existing_item;
+-            int cmp;
+-
+-            GetMenuItemInfoW(parent_menu, i, TRUE, &mii);
+-            existing_item = ((struct menu_item*)mii.dwItemData);
+-
+-            if (!existing_item)
+-                continue;
+-
+-            /* folders before files */
+-            if (existing_item->folder && !item->folder)
+-                continue;
+-            if (!existing_item->folder && item->folder)
+-                break;
+-
+-            cmp = CompareStringW(LOCALE_USER_DEFAULT, NORM_IGNORECASE, item->displayname, -1, existing_item->displayname, -1);
+-
+-            if (cmp == CSTR_LESS_THAN)
+-                break;
+-
+-            if (cmp == CSTR_EQUAL)
+-            {
+-                match = TRUE;
+-                break;
+-            }
+-        }
++        for (i = 0; i < row_count; i++) height += row_height(i);
++        return height;
+     }
+-    else
+-        /* This item manually added to the root menu, so put it at the end */
+-        i = existing_item_count;
+-
+-    if (!match)
+-    {
+-        HICON hicon = NULL;
+-        WCHAR wszPath[MAX_PATH];
+-        LPITEMIDLIST abs_pidl;
+-        IShellLinkW *link;        
+-
+-        /* no existing item with the same name; just add it */
+-        mii.fMask = MIIM_STRING|MIIM_DATA|MIIM_BITMAP;
+-        mii.dwTypeData = item->displayname;
+-        mii.dwItemData = (ULONG_PTR)item;
+-
+-        abs_pidl = build_pidl(item);
+-        SHGetPathFromIDListW(abs_pidl, wszPath);
+-        CoTaskMemFree(abs_pidl);
+-
+-        if (item->folder)
+-        {
+-            MENUINFO mi;
+-            item->menuhandle = CreatePopupMenu();
+-            mii.fMask |= MIIM_SUBMENU;
+-            mii.hSubMenu = item->menuhandle;
+-
+-            mi.cbSize = sizeof(mi);
+-            mi.fMask = MIM_MENUDATA|MIM_STYLE;
+-            mi.dwStyle = MNS_CHECKORBMP;
+-            mi.dwMenuData = (ULONG_PTR)item;
+-            SetMenuInfo(item->menuhandle, &mi);
+-        }
+-        else if ((link = load_shelllink(wszPath))) 
+-        {
+-            hicon = extract_icon(link, FALSE);
+-            IShellLinkW_Release(link);
+-        }        
+-
+-        if (!hicon)
+-        {
+-            int iconIndex = get_icon_index(item->displayname, item->folder ? TRUE : FALSE);
+-            ExtractIconExA("shell32.dll", iconIndex, NULL, &hicon, 1);
+-        }
+-
+-        item->hbitmap = icon_to_bitmap(hicon);
+-        mii.hbmpItem = item->hbitmap;
+-        InsertMenuItemW(parent->menuhandle, i, TRUE, &mii);
+-
+-        list_add_tail(&items, &item->entry);
+-    }
+-    else if (item->folder)
+-    {
+-        /* there is an existing folder with the same name, combine them */
+-        MENUINFO mi;
+-
+-        item->base = (struct menu_item*)mii.dwItemData;
+-        item->menuhandle = item->base->menuhandle;
+-
+-        mii.dwItemData = (ULONG_PTR)item;
+-        SetMenuItemInfoW(parent_menu, i, TRUE, &mii);
+-
+-        mi.cbSize = sizeof(mi);
+-        mi.fMask = MIM_MENUDATA|MIM_STYLE;
+-        mi.dwStyle = MNS_CHECKORBMP;
+-        mi.dwMenuData = (ULONG_PTR)item;
+-        SetMenuInfo(item->menuhandle, &mi);
++    GetClientRect(hwnd, &client);
++    if ((columns = tile_columns(client.right)) < 1) return 0;
++    return (app_count + columns - 1) / columns * (TILE_HEIGHT + TILE_GAP);
++}
+ 
+-        list_add_tail(&items, &item->entry);
+-    }
+-    else {
+-        /* duplicate shortcut, do nothing */
+-        free( item->displayname );
+-        free( item );
+-        CoTaskMemFree(pidl);
+-        item = NULL;
+-    }
++static void scroll_to(HWND hwnd, int column, int value, BOOL smooth)
++{
++    RECT client;
++    int max_value;
++
++    GetClientRect(hwnd, &client);
++    max_value = content_height(hwnd, column) - (client.bottom - SEARCH_HEIGHT);
++    if (value > max_value) value = max_value;
++    if (value < 0) value = 0;
++    scroll_target[column] = value;
++    if (smooth) SetTimer(hwnd, 1, 15, NULL);
++    else scroll_pos[column] = value;
++    InvalidateRect(hwnd, NULL, FALSE);
++}
+ 
+-    return item;
++/* up to two lines, centered vertically, so long names are not cut in the middle */
++static void wrapped_text(HDC hdc, int left, int top, int right, int bottom, const WCHAR *str, UINT align)
++{
++    RECT rect;
++    TEXTMETRICW metrics;
++    int height;
++
++    GetTextMetricsW(hdc, &metrics);
++    SetRect(&rect, left, 0, right, 0);
++    DrawTextW(hdc, str, -1, &rect, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
++    height = min(rect.bottom, 2 * metrics.tmHeight);
++    SetRect(&rect, left, top + (bottom - top - height) / 2, right, top + (bottom - top - height) / 2 + height);
++    SetTextColor(hdc, RGB(255, 255, 255));
++    DrawTextW(hdc, str, -1, &rect, align | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+ }
+ 
+-static void add_folder_contents(struct menu_item* parent)
++/* without any real icon show the first letter instead of an invented picture */
++static void app_icon(HDC hdc, const struct app *app, HICON icon, int x, int y, int size)
+ {
+-    IEnumIDList* enumidl;
++    WCHAR letter[2] = { app->name[0], 0 };
+ 
+-    if (IShellFolder_EnumObjects(parent->folder, NULL,
+-        SHCONTF_FOLDERS|SHCONTF_NONFOLDERS, &enumidl) == S_OK)
++    if (icon)
+     {
+-        LPITEMIDLIST rel_pidl=NULL;
+-        while (S_OK == IEnumIDList_Next(enumidl, 1, &rel_pidl, NULL))
+-        {
+-            add_shell_item(parent, rel_pidl);
+-        }
+-
+-        IEnumIDList_Release(enumidl);
++        DrawIconEx(hdc, x, y, icon, size, size, 0, NULL, DI_NORMAL);
++        return;
+     }
++    fill(hdc, x, y, x + size, y + size, RGB(62, 84, 108));
++    text(hdc, x, y, x + size, y + size, letter, RGB(255, 255, 255), DT_CENTER);
+ }
+ 
+-static void destroy_menus(void)
++static void scroll_thumb(HDC hdc, HWND hwnd, int column, int right, int bottom)
+ {
+-    if (!root_menu.menuhandle)
+-        return;
+-
+-    DestroyMenu(root_menu.menuhandle);
+-    root_menu.menuhandle = NULL;
++    int view = bottom - SEARCH_HEIGHT, content = content_height(hwnd, column), top;
+ 
+-    if (root_menu.hbitmap)
+-    {
+-        DeleteObject(root_menu.hbitmap);
+-        root_menu.hbitmap = NULL;
+-    }    
++    if (content <= view) return;
++    top = SEARCH_HEIGHT + scroll_pos[column] * view / content;
++    fill(hdc, right - 3, top, right, top + view * view / content, RGB(150, 165, 180));
++}
+ 
+-    while (!list_empty(&items))
++static void draw_panel(HWND hwnd, HDC hdc)
++{
++    HGDIOBJ old_font = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
++    WCHAR letter[2] = {0};
++    RECT client, rect;
++    int i, y, list_right = RAIL_WIDTH + LIST_WIDTH;
++
++    GetClientRect(hwnd, &client);
++    SetBkMode(hdc, TRANSPARENT);
++    fill(hdc, 0, 0, client.right, client.bottom, RGB(28, 44, 62));
++    fill(hdc, 0, 0, RAIL_WIDTH, client.bottom, RGB(20, 32, 46));
++
++    for (i = 0; i < RAIL_ITEMS; i++)
++        DrawIconEx(hdc, 12, client.bottom - RAIL_WIDTH * (RAIL_ITEMS - i) + 12,
++                   rail_icons[i], 24, 24, 0, NULL, DI_NORMAL);
++
++    fill(hdc, RAIL_WIDTH + 6, 6, list_right - 6, SEARCH_HEIGHT - 4, RGB(255, 255, 255));
++    text(hdc, RAIL_WIDTH + 14, 6, list_right - 14, SEARCH_HEIGHT - 4,
++         query[0] ? query : L"Type here to search",
++         query[0] ? RGB(0, 0, 0) : RGB(120, 120, 120), DT_LEFT);
++    text(hdc, list_right + TILE_GAP, 0, client.right, SEARCH_HEIGHT, L"Apps", RGB(255, 255, 255), DT_LEFT);
++
++    SaveDC(hdc);
++    IntersectClipRect(hdc, RAIL_WIDTH, SEARCH_HEIGHT, client.right, client.bottom);
++
++    for (i = 0, y = SEARCH_HEIGHT - scroll_pos[0]; i < row_count && y < client.bottom; y += row_height(i), i++)
+     {
+-        struct menu_item* item;
+-
+-        item = LIST_ENTRY(list_head(&items), struct menu_item, entry);
+-
+-        if (item->folder)
+-            IShellFolder_Release(item->folder);
+-
+-        if (item->hbitmap)
++        if (y + row_height(i) <= SEARCH_HEIGHT) continue;
++        if (rows[i] < 0)
+         {
+-            DeleteObject(item->hbitmap);
+-            item->hbitmap = NULL;            
++            letter[0] = -rows[i];
++            text(hdc, RAIL_WIDTH + 14, y, list_right, y + HEADER_HEIGHT, letter, RGB(190, 210, 230), DT_LEFT);
++            continue;
+         }
++        if (i == selected) fill(hdc, RAIL_WIDTH, y, list_right, y + ROW_HEIGHT, RGB(62, 84, 108));
++        app_icon(hdc, &apps[rows[i]], apps[rows[i]].small_icon, RAIL_WIDTH + 12, y + 7, 20);
++        wrapped_text(hdc, RAIL_WIDTH + 42, y, list_right - 8, y + ROW_HEIGHT, apps[rows[i]].name, DT_LEFT);
++    }
++    if (!row_count)
++        text(hdc, RAIL_WIDTH + 14, SEARCH_HEIGHT, list_right, SEARCH_HEIGHT + ROW_HEIGHT,
++             L"No results", RGB(190, 210, 230), DT_LEFT);
+ 
+-        CoTaskMemFree(item->pidl);
+-        CoTaskMemFree(item->displayname);
+-
+-        list_remove(&item->entry);
+-        free( item );
++    for (i = 0; tile_columns(client.right) > 0 && i < app_count; i++)
++    {
++        get_tile_rect(i, client.right, &rect);
++        if (rect.bottom <= SEARCH_HEIGHT || rect.top >= client.bottom) continue;
++        fill(hdc, rect.left, rect.top, rect.right, rect.bottom, RGB(0, 99, 177));
++        app_icon(hdc, &apps[i], apps[i].large_icon, (rect.left + rect.right) / 2 - 16, rect.top + 12, 32);
++        wrapped_text(hdc, rect.left + 5, rect.top + 50, rect.right - 5, rect.bottom - 4, apps[i].name, DT_CENTER);
+     }
++
++    scroll_thumb(hdc, hwnd, 0, list_right, client.bottom);
++    scroll_thumb(hdc, hwnd, 1, client.right, client.bottom);
++    RestoreDC(hdc, -1);
++    SelectObject(hdc, old_font);
+ }
+ 
+-static void fill_menu(struct menu_item* item)
++/* draw off screen first, so scrolling does not flicker */
++static void paint_panel(HWND hwnd)
+ {
+-    if (!item->menu_filled)
+-    {
+-        add_folder_contents(item);
++    PAINTSTRUCT ps;
++    HDC hdc = BeginPaint(hwnd, &ps), buffer = CreateCompatibleDC(hdc);
++    HBITMAP bitmap;
++    RECT client;
++
++    GetClientRect(hwnd, &client);
++    bitmap = CreateCompatibleBitmap(hdc, client.right, client.bottom);
++    SelectObject(buffer, bitmap);
++    draw_panel(hwnd, buffer);
++    BitBlt(hdc, 0, 0, client.right, client.bottom, buffer, 0, 0, SRCCOPY);
++    DeleteDC(buffer);
++    DeleteObject(bitmap);
++    EndPaint(hwnd, &ps);
++}
+ 
+-        if (item->base)
+-        {
+-            fill_menu(item->base);
+-        }
++static void launch(HWND hwnd, const WCHAR *file)
++{
++    WCHAR path[MAX_PATH];
+ 
+-        item->menu_filled = TRUE;
+-    }
++    lstrcpynW(path, file, ARRAY_SIZE(path)); /* the app list is freed with the window */
++    DestroyWindow(hwnd);
++    ShellExecuteW(NULL, NULL, path, NULL, NULL, SW_SHOWNORMAL);
+ }
+ 
+ static void run_dialog(void)
+@@ -491,151 +400,248 @@ static void run_dialog(void)
+     FreeLibrary(hShell32);
+ }
+ 
+-static void shut_down(HWND hwnd)
++static void shut_down(void)
+ {
+     WCHAR prompt[256];
+-    int ret;
+ 
+     LoadStringW(NULL, IDS_EXIT_PROMPT, prompt, ARRAY_SIZE(prompt));
+-    ret = MessageBoxW(hwnd, prompt, L"Wine", MB_YESNO|MB_ICONQUESTION|MB_SYSTEMMODAL);
+-    if (ret == IDYES)
++    if (MessageBoxW(NULL, prompt, L"Wine", MB_YESNO|MB_ICONQUESTION|MB_SYSTEMMODAL) == IDYES)
+         ExitWindows(0, 0);
+ }
+ 
+-LRESULT menu_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
++static void click(HWND hwnd, int x, int y)
+ {
+-    switch (msg)
++    RECT client, rect;
++    POINT point;
++    int i, top;
++
++    point.x = x;
++    point.y = y;
++    GetClientRect(hwnd, &client);
++
++    if (x < RAIL_WIDTH)
+     {
+-    case WM_INITMENUPOPUP:
++        i = RAIL_ITEMS - 1 - (client.bottom - 1 - y) / RAIL_WIDTH;
++        if (i == 0) launch(hwnd, L"C:\\windows\\wfm.exe");
++        else if (i == 1) launch(hwnd, L"control.exe");
++        else if (i == 2)
+         {
+-            HMENU hmenu = (HMENU)wparam;
+-            struct menu_item* item;
+-            MENUINFO mi;
+-
+-            mi.cbSize = sizeof(mi);
+-            mi.fMask = MIM_MENUDATA;
+-            GetMenuInfo(hmenu, &mi);
+-            item = (struct menu_item*)mi.dwMenuData;
+-
+-            if (item)
+-                fill_menu(item);
+-            return 0;
++            DestroyWindow(hwnd);
++            run_dialog();
+         }
+-        break;
+-
+-    case WM_MENUCOMMAND:
++        else if (i == 3)
+         {
+-            HMENU hmenu = (HMENU)lparam;
+-            struct menu_item* item;
+-            MENUITEMINFOW mii;
+-
+-            mii.cbSize = sizeof(mii);
+-            mii.fMask = MIIM_DATA|MIIM_ID;
+-            GetMenuItemInfoW(hmenu, wparam, TRUE, &mii);
+-            item = (struct menu_item*)mii.dwItemData;
+-
+-            if (item)
+-                exec_item(item);
+-            else if (mii.wID == MENU_ID_RUN)
+-                run_dialog();
+-            else if (mii.wID == MENU_ID_EXIT)
+-                shut_down(hwnd);
++            DestroyWindow(hwnd);
++            shut_down();
++        }
++        return;
++    }
+ 
+-            destroy_menus();
++    if (y < SEARCH_HEIGHT) return;
+ 
+-            return 0;
++    if (x < RAIL_WIDTH + LIST_WIDTH)
++    {
++        for (i = 0, top = SEARCH_HEIGHT - scroll_pos[0]; i < row_count; i++)
++        {
++            top += row_height(i);
++            if (y < top)
++            {
++                if (rows[i] >= 0) launch(hwnd, apps[rows[i]].path);
++                return;
++            }
+         }
++        return;
+     }
+ 
+-    return DefWindowProcW(hwnd, msg, wparam, lparam);
++    for (i = 0; tile_columns(client.right) > 0 && i < app_count; i++)
++    {
++        get_tile_rect(i, client.right, &rect);
++        if (PtInRect(&rect, point))
++        {
++            launch(hwnd, apps[i].path);
++            return;
++        }
++    }
+ }
+ 
+-void do_startmenu(HWND hwnd)
++static void move_selection(HWND hwnd, int step)
+ {
+-    LPITEMIDLIST pidl;
+-    MENUINFO mi;
+-    MENUITEMINFOW mii;
+-    RECT rc={0,0,0,0};
+-    TPMPARAMS tpm;
+-    HICON hicon = NULL;
+-    WCHAR label[64];
++    RECT client;
++    int i, j, top = 0, view;
+ 
+-    destroy_menus();
+-
+-    TRACE( "creating start menu\n" );
+-
+-    root_menu.menuhandle = public_startmenu.menuhandle = user_startmenu.menuhandle = CreatePopupMenu();
+-    if (!root_menu.menuhandle)
++    for (i = selected + step; i >= 0 && i < row_count; i += step)
+     {
++        if (rows[i] < 0) continue;
++        selected = i;
++        GetClientRect(hwnd, &client);
++        view = client.bottom - SEARCH_HEIGHT;
++        for (j = 0; j < i; j++) top += row_height(j);
++        if (top < scroll_target[0]) scroll_to(hwnd, 0, top, TRUE);
++        else if (top + ROW_HEIGHT > scroll_target[0] + view) scroll_to(hwnd, 0, top + ROW_HEIGHT - view, TRUE);
+         return;
+     }
++}
+ 
+-    user_startmenu.parent = public_startmenu.parent = &root_menu;
+-    user_startmenu.base = &public_startmenu;
+-    user_startmenu.menu_filled = public_startmenu.menu_filled = FALSE;
+-
+-    if (!user_startmenu.pidl)
+-        SHGetSpecialFolderLocation(NULL, CSIDL_STARTMENU, &user_startmenu.pidl);
+-
+-    if (!user_startmenu.folder)
+-        pidl_to_shellfolder(user_startmenu.pidl, NULL, &user_startmenu.folder);
+-
+-    if (!public_startmenu.pidl)
+-        SHGetSpecialFolderLocation(NULL, CSIDL_COMMON_STARTMENU, &public_startmenu.pidl);
+-
+-    if (!public_startmenu.folder)
+-        pidl_to_shellfolder(public_startmenu.pidl, NULL, &public_startmenu.folder);
++static LRESULT WINAPI panel_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
++{
++    int length, i;
++    POINT point;
+ 
+-    if ((user_startmenu.folder && !shell_folder_is_empty(user_startmenu.folder)) ||
+-        (public_startmenu.folder && !shell_folder_is_empty(public_startmenu.folder)))
++    switch (msg)
+     {
+-        fill_menu(&user_startmenu);
++    case WM_PAINT:
++        paint_panel(hwnd);
++        return 0;
++
++    case WM_ERASEBKGND:
++        return 1;
++
++    case WM_LBUTTONDOWN:
++        pressed = TRUE;
++        dragged = FALSE;
++        press_y = (short)HIWORD(lparam);
++        press_column = (short)LOWORD(lparam) >= RAIL_WIDTH + LIST_WIDTH;
++        press_scroll = scroll_pos[press_column];
++        SetCapture(hwnd);
++        return 0;
++
++    case WM_MOUSEMOVE:
++        i = (short)HIWORD(lparam) - press_y;
++        if (pressed && (wparam & MK_LBUTTON) && (dragged || i > 8 || i < -8))
++        {
++            dragged = TRUE;
++            scroll_to(hwnd, press_column, press_scroll - i, FALSE);
++        }
++        return 0;
++
++    case WM_LBUTTONUP:
++        if (!pressed) return 0;
++        pressed = FALSE;
++        ReleaseCapture();
++        if (!dragged) click(hwnd, (short)LOWORD(lparam), (short)HIWORD(lparam));
++        return 0;
++
++    case WM_MOUSEWHEEL: /* two-finger swipe */
++        GetCursorPos(&point);
++        ScreenToClient(hwnd, &point);
++        i = point.x >= RAIL_WIDTH + LIST_WIDTH;
++        scroll_to(hwnd, i, scroll_target[i] + (GET_WHEEL_DELTA_WPARAM(wparam) > 0 ? -WHEEL_STEP : WHEEL_STEP), TRUE);
++        return 0;
++
++    case WM_TIMER:
++        for (i = 0, length = 0; i < 2; i++)
++        {
++            int left = scroll_target[i] - scroll_pos[i];
+ 
+-        AppendMenuW(root_menu.menuhandle, MF_SEPARATOR, 0, NULL);
++            if (!left) continue;
++            scroll_pos[i] += left / 3 ? left / 3 : (left > 0 ? 1 : -1);
++            length = 1;
++        }
++        if (!length) KillTimer(hwnd, 1);
++        InvalidateRect(hwnd, NULL, FALSE);
++        return 0;
++
++    case WM_CHAR:
++        length = lstrlenW(query);
++        if (wparam == VK_ESCAPE) DestroyWindow(hwnd);
++        else if (wparam == VK_RETURN)
++        {
++            if (selected >= 0) launch(hwnd, apps[rows[selected]].path);
++        }
++        else
++        {
++            if (wparam == VK_BACK)
++            {
++                if (length) query[length - 1] = 0;
++            }
++            else if (wparam >= ' ' && length < ARRAY_SIZE(query) - 1)
++            {
++                query[length] = wparam;
++                query[length + 1] = 0;
++            }
++            filter_apps();
++            InvalidateRect(hwnd, NULL, FALSE);
++        }
++        return 0;
++
++    case WM_KEYDOWN:
++        if (wparam == VK_DOWN) move_selection(hwnd, 1);
++        else if (wparam == VK_UP) move_selection(hwnd, -1);
++        InvalidateRect(hwnd, NULL, FALSE);
++        return 0;
++
++    case WM_ACTIVATE:
++        /* the Start button takes the focus when pressed; it closes the panel itself */
++        GetCursorPos(&point);
++        if (LOWORD(wparam) == WA_INACTIVE && !PtInRect(&start_button, point)) PostMessageW(hwnd, WM_CLOSE, 0, 0);
++        return 0;
++
++    case WM_DESTROY:
++        for (i = 0; i < app_count; i++)
++        {
++            DestroyIcon(apps[i].small_icon);
++            DestroyIcon(apps[i].large_icon);
++        }
++        for (i = 0; i < RAIL_ITEMS; i++) DestroyIcon(rail_icons[i]);
++        free(apps);
++        apps = NULL;
++        app_count = row_count = 0;
++        panel = NULL;
++        return 0;
+     }
++    return DefWindowProcW(hwnd, msg, wparam, lparam);
++}
+ 
+-    if (SUCCEEDED(SHGetSpecialFolderLocation(NULL, CSIDL_CONTROLS, &pidl)))
+-        add_shell_item(&root_menu, pidl);
+-
+-    LoadStringW(NULL, IDS_RUN, label, ARRAY_SIZE(label));
+-    mii.cbSize = sizeof(mii);
+-    mii.fMask = MIIM_STRING|MIIM_ID|MIIM_BITMAP;
+-    mii.dwTypeData = label;
+-    mii.wID = MENU_ID_RUN;
+-
+-    ExtractIconExA("shell32.dll", -515, NULL, &hicon, 1);
+-    root_menu.hbitmap = icon_to_bitmap(hicon);
+-    mii.hbmpItem = root_menu.hbitmap;
+-    InsertMenuItemW(root_menu.menuhandle, -1, TRUE, &mii);
+-
+-    mii.fMask = MIIM_FTYPE;
+-    mii.fType = MFT_SEPARATOR;
+-    InsertMenuItemW(root_menu.menuhandle, -1, TRUE, &mii);
+-
+-    LoadStringW(NULL, IDS_EXIT_LABEL, label, ARRAY_SIZE(label));
+-    mii.fMask = MIIM_STRING|MIIM_ID|MIIM_BITMAP;
+-    mii.dwTypeData = label;
+-    mii.wID = MENU_ID_EXIT;
+-
+-    ExtractIconExA("shell32.dll", -28, NULL, &hicon, 1);
+-    root_menu.hbitmap = icon_to_bitmap(hicon);
+-    mii.hbmpItem = root_menu.hbitmap;
+-    InsertMenuItemW(root_menu.menuhandle, -1, TRUE, &mii);
+-
+-    mi.cbSize = sizeof(mi);
+-    mi.fMask = MIM_STYLE;
+-    mi.dwStyle = MNS_NOTIFYBYPOS|MNS_CHECKORBMP;
+-    SetMenuInfo(root_menu.menuhandle, &mi);
++/* still called by the taskbar window */
++LRESULT menu_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
++{
++    return DefWindowProcW(hwnd, msg, wparam, lparam);
++}
+ 
+-    GetWindowRect(hwnd, &rc);
++/* opens the panel above the taskbar, or closes it if it is open */
++void do_startmenu(HWND owner)
++{
++    static const int rail_ids[RAIL_ITEMS] = { -16, -36, -515, -28 };
++    WNDCLASSEXW wc = { sizeof(wc) };
++    int width, height, i;
++    RECT bar;
+ 
+-    tpm.cbSize = sizeof(tpm);
+-    tpm.rcExclude = rc;
++    if (panel)
++    {
++        DestroyWindow(panel);
++        return;
++    }
+ 
+-    if (!TrackPopupMenuEx(root_menu.menuhandle,
+-        TPM_LEFTALIGN|TPM_BOTTOMALIGN|TPM_VERTICAL,
+-        rc.left, rc.top, hwnd, &tpm))
++    wc.lpfnWndProc = panel_wndproc;
++    wc.hCursor = LoadCursorW(0, (const WCHAR *)IDC_ARROW);
++    wc.lpszClassName = L"MiniStartPanel";
++    RegisterClassExW(&wc); /* fails harmlessly after the first time */
++
++    query[0] = 0;
++    load_apps();
++    if (!apps) return;
++    filter_apps();
++    for (i = 0; i < RAIL_ITEMS; i++) ExtractIconExW(L"shell32.dll", rail_ids[i], NULL, &rail_icons[i], 1);
++
++    GetWindowRect(owner, &bar);
++    SetRect(&start_button, bar.left, bar.top, bar.left + 48, bar.bottom);
++    scroll_pos[1] = scroll_target[1] = 0;
++    pressed = FALSE;
++    /* the same icon as This PC on the desktop */
+     {
+-        ERR( "couldn't display menu\n" );
++        HICON icon = LoadImageW(NULL, L"C:\\windows\\this-pc.ico", IMAGE_ICON, 32, 32, LR_LOADFROMFILE);
++        if (icon)
++        {
++            DestroyIcon(rail_icons[0]);
++            rail_icons[0] = icon;
++        }
+     }
++    width = min(PANEL_WIDTH, GetSystemMetrics(SM_CXSCREEN));
++    height = min(PANEL_HEIGHT, bar.top);
++    panel = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, wc.lpszClassName, NULL, WS_POPUP,
++                            0, bar.top - height, width, height, NULL, NULL, NULL, NULL);
++    if (!panel) return;
++    ShowWindow(panel, SW_SHOW);
++    SetForegroundWindow(panel);
++    SetFocus(panel);
+ }
+diff --git a/programs/explorer/systray.c b/programs/explorer/systray.c
+index c4599f2..3da53c7 100755
+--- a/programs/explorer/systray.c
++++ b/programs/explorer/systray.c
+@@ -988,34 +988,52 @@ static void remove_taskbar_button( HWND hwnd )
+     free( win );
+ }
+ 
++static void fill_color( HDC hdc, const RECT *rect, COLORREF color )
++{
++    SetDCBrushColor( hdc, color );
++    FillRect( hdc, rect, GetStockObject( DC_BRUSH ));
++}
++
++static HICON get_window_icon( HWND hwnd )
++{
++    DWORD_PTR result = 0;
++    HICON icon = 0;
++
++    if (SendMessageTimeoutW( hwnd, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 100, &result ))
++        icon = (HICON)result;
++    if (!icon) icon = (HICON)GetClassLongPtrW( hwnd, GCLP_HICON );
++    if (!icon) icon = LoadIconW( 0, (const WCHAR *)IDI_APPLICATION );
++    return icon;
++}
++
++/* Mini Windows 10: dark taskbar with icon-only buttons */
+ static void paint_taskbar_button( const DRAWITEMSTRUCT *dis )
+ {
+-    RECT rect;
+-    UINT flags = DC_TEXT;
++    RECT rect, mark;
+     struct taskbar_button *win = find_taskbar_button( LongToHandle( dis->CtlID ));
++    BOOL pushed = (dis->itemState & ODS_SELECTED) != 0;
++    int x, y, i;
+ 
+     if (!win) return;
+     GetClientRect( dis->hwndItem, &rect );
+-    DrawFrameControl( dis->hDC, &rect, DFC_BUTTON, DFCS_BUTTONPUSH | DFCS_ADJUSTRECT |
+-                      ((dis->itemState & ODS_SELECTED) ? DFCS_PUSHED : 0 ));
++    fill_color( dis->hDC, &rect, pushed || (win->hwnd && win->active) ? RGB(58, 58, 58) : RGB(24, 24, 24) );
++    x = (rect.right - 24) / 2;
++    y = (rect.bottom - 24) / 2;
+     if (win->hwnd)
+     {
+-        flags |= win->active ? DC_ACTIVE : DC_INBUTTON;
+-        DrawCaptionTempW( win->hwnd, dis->hDC, &rect, 0, 0, NULL, flags );
++        DrawIconEx( dis->hDC, x, y, get_window_icon( win->hwnd ), 24, 24, 0, 0, DI_NORMAL );
++        SetRect( &mark, win->active ? 2 : 10, rect.bottom - 3, rect.right - (win->active ? 2 : 10), rect.bottom );
++        fill_color( dis->hDC, &mark, RGB(118, 185, 237) );
+     }
+-    else /* start button */
++    else /* start button: a grid of nine dots */
+     {
+-        POINT point;
+-
+-        point.x = rect.left + 2;
+-        point.y = (rect.bottom + rect.top - 16) / 2;
+-        DrawIconEx( dis->hDC, point.x, point.y, start_icon, 16, 16, 0, 0, DI_NORMAL );
+-        rect.left = point.x + 16;
+-
+-        DrawCaptionTempW( 0, dis->hDC, &rect, 0, 0, start_label, flags | DC_INBUTTON );
++        for (i = 0; i < 9; i++)
++        {
++            SetRect( &mark, x + 3 + (i % 3) * 7, y + 3 + (i / 3) * 7, x + 7 + (i % 3) * 7, y + 7 + (i / 3) * 7 );
++            fill_color( dis->hDC, &mark, RGB(255, 255, 255) );
++        }
+     }
+ }
+-
+ static void click_taskbar_button( HWND button )
+ {
+     LONG_PTR id = GetWindowLongPtrW( button, GWLP_ID );
+@@ -1091,7 +1109,7 @@ static void do_show_systray(void)
+     /* FIXME: Implement BCM_GETIDEALSIZE and use that instead. */
+     SelectObject( hdc, font );
+     GetTextExtentPointA( hdc, "abcdefghijklmnopqrstuvwxyz", 26, &size );
+-    taskbar_button_width = size.cx;
++    taskbar_button_width = 48;
+     GetTextExtentPointW( hdc, start_label, lstrlenW(start_label), &size );
+     /* add some margins (FIXME) */
+     size.cx += 12 + GetSystemMetrics( SM_CXSMICON );
+@@ -1100,8 +1118,8 @@ static void do_show_systray(void)
+     DeleteObject( font );
+ 
+     tray_width = GetSystemMetrics( SM_CXSCREEN );
+-    tray_height = max( icon_cy, size.cy );
+-    start_button_width = size.cx;
++    tray_height = max( 40, size.cy );
++    start_button_width = 48;
+     SetWindowPos( tray_window, 0, 0, GetSystemMetrics( SM_CYSCREEN ) - tray_height,
+                   tray_width, tray_height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW );
+     sync_taskbar_buttons();
+@@ -1238,6 +1256,8 @@ void initialize_systray( BOOL arg_using_root, BOOL arg_enable_shell, BOOL arg_sh
+ 
+     no_tray_items = arg_no_tray_items;
+ 
++    if (enable_taskbar) shell_traywnd_class.hbrBackground = CreateSolidBrush( RGB(24, 24, 24) );
++
+     /* register the systray listener window class */
+     if (!RegisterClassExW( &shell_traywnd_class ))
+     {
