@@ -2,6 +2,7 @@ package com.winlator.core;
 
 import android.content.Context;
 
+import com.winlator.BuildConfig;
 import com.winlator.container.Container;
 import com.winlator.win32.MSLink;
 
@@ -65,7 +66,32 @@ public abstract class WineStartMenuCreator {
         }
     }
 
+    // "This PC" on the desktop. It is added once per container, so removing it is respected;
+    // the master copy in C:/windows lets the file manager put it back.
+    private static void createThisPCIcon(Context context, Container container) {
+        File windowsDir = new File(container.getRootDir(), ".wine/drive_c/windows");
+        FileUtils.copy(context, "this-pc.ico", new File(windowsDir, "this-pc.ico"));
+
+        MSLink.LinkInfo linkInfo = new MSLink.LinkInfo();
+        linkInfo.targetPath = "C:/windows/wfm.exe";
+        linkInfo.iconLocation = "C:/windows/this-pc.ico";
+        File masterFile = new File(windowsDir, "this-pc.lnk");
+        MSLink.createFile(linkInfo, masterFile);
+
+        // the marker lives next to the container files, so it survives restarts and container copies
+        File marker = new File(windowsDir, "this-pc.added");
+        if (!marker.exists()) {
+            File desktopDir = new File(container.getUserDir(), "Desktop");
+            desktopDir.mkdirs();
+            File iconFile = new File(desktopDir, "This PC.lnk");
+            // never overwrite a file of the same name
+            if (iconFile.exists() || FileUtils.copy(masterFile, iconFile)) FileUtils.writeString(marker, "");
+        }
+    }
+
     public static void create(Context context, Container container) {
+        if (BuildConfig.X86_ONLY) createThisPCIcon(context, container);
+
         File startMenuDir = container.getStartMenuDir();
         File containerStartMenuFile = new File(container.getRootDir(), ".startmenu");
         removeOldMenu(containerStartMenuFile, startMenuDir);

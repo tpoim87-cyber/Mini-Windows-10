@@ -1,0 +1,514 @@
+diff --git a/include/drives_view.h b/include/drives_view.h
+new file mode 100644
+index 0000000..5f98d05
+--- /dev/null
++++ b/include/drives_view.h
+@@ -0,0 +1,14 @@
++#ifndef DRIVES_VIEW_H
++#define DRIVES_VIEW_H
++
++/* "This PC": drive tiles shown in place of the list view at the computer node */
++extern HWND hwndDrivesView;
++
++void createDrivesView();
++void showDrivesView(bool show);
++
++/* the "This PC" icon on the desktop */
++bool isDesktopIconShown();
++void toggleDesktopIcon();
++
++#endif
+diff --git a/include/locale/strings_en.h b/include/locale/strings_en.h
+index c4d409b..041c4a4 100644
+--- a/include/locale/strings_en.h
++++ b/include/locale/strings_en.h
+@@ -13,7 +13,12 @@ static inline void loadStrings_en() {
+     lc_str.folder = L"Folder";
+     lc_str.local_drive = L"Local Drive";
+     lc_str.cd_drive = L"CD Drive";
+-    lc_str.computer = L"Computer";
++    lc_str.computer = L"This PC";
++    lc_str.devices_and_drives = L"Devices and drives";
++    lc_str.local_disk = L"Local Disk";
++    lc_str.free_of = L"%ls free of %ls";
++    lc_str.this_pc_on_desktop = L"Show This PC on Desktop";
++    lc_str.msg_this_pc_name_taken = L"Another file on the desktop is named This PC. It was left unchanged.";
+     lc_str.desktop = L"Desktop";
+     lc_str.documents = L"Documents";
+     lc_str.exit = L"Exit";
+diff --git a/include/locale/strings_pt.h b/include/locale/strings_pt.h
+index 9f0b4b9..5140f52 100644
+--- a/include/locale/strings_pt.h
++++ b/include/locale/strings_pt.h
+@@ -13,7 +13,12 @@ static inline void loadStrings_pt() {
+     lc_str.folder = L"Pasta";
+     lc_str.local_drive = L"Unidade Local";
+     lc_str.cd_drive = L"Unidade de CD";
+-    lc_str.computer = L"Computador";
++    lc_str.computer = L"Este Computador";
++    lc_str.devices_and_drives = L"Dispositivos e unidades";
++    lc_str.local_disk = L"Disco Local";
++    lc_str.free_of = L"%ls livres de %ls";
++    lc_str.this_pc_on_desktop = L"Mostrar Este Computador na área de trabalho";
++    lc_str.msg_this_pc_name_taken = L"Outro arquivo na área de trabalho se chama This PC. Ele não foi alterado.";
+     lc_str.desktop = L"Desktop";
+     lc_str.documents = L"Documentos";
+     lc_str.exit = L"Sair";
+diff --git a/include/locale/strings_ru.h b/include/locale/strings_ru.h
+index c13ba79..8103aea 100644
+--- a/include/locale/strings_ru.h
++++ b/include/locale/strings_ru.h
+@@ -13,7 +13,12 @@ static inline void loadStrings_ru() {
+     lc_str.folder = L"Папка";
+     lc_str.local_drive = L"Локальный диск";
+     lc_str.cd_drive = L"CD привод";
+-    lc_str.computer = L"Компьютер";
++    lc_str.computer = L"Этот компьютер";
++    lc_str.devices_and_drives = L"Устройства и диски";
++    lc_str.local_disk = L"Локальный диск";
++    lc_str.free_of = L"%ls свободно из %ls";
++    lc_str.this_pc_on_desktop = L"Этот компьютер на рабочем столе";
++    lc_str.msg_this_pc_name_taken = L"На рабочем столе есть другой файл This PC. Он не изменён.";
+     lc_str.desktop = L"Рабочий стол";
+     lc_str.documents = L"Документы";
+     lc_str.exit = L"Выход";
+diff --git a/include/main.h b/include/main.h
+index 0e652f3..16ed7e7 100644
+--- a/include/main.h
++++ b/include/main.h
+@@ -38,6 +38,7 @@ static inline void timetToFileTime(time_t t, LPFILETIME result) {
+ 
+ #include "resource.h"
+ #include "content_view.h"
++#include "drives_view.h"
+ #include "toolbar.h"
+ #include "navbar.h"
+ #include "treeview.h"
+diff --git a/include/resource.h b/include/resource.h
+index 8477978..93be2b7 100644
+--- a/include/resource.h
++++ b/include/resource.h
+@@ -41,6 +41,7 @@
+ #define ID_FILE_EXIT 309
+ #define ID_EDIT_PASTE_SHORTCUT 310
+ #define ID_EDIT_SELECT_ALL 311
++#define ID_VIEW_THIS_PC_ICON 312
+ 
+ #ifndef IDC_STATIC
+ #define IDC_STATIC -1
+@@ -64,6 +65,11 @@ struct LC_STR {
+     wchar_t* local_drive;
+     wchar_t* cd_drive;
+     wchar_t* computer;
++    wchar_t* devices_and_drives;
++    wchar_t* local_disk;
++    wchar_t* free_of;
++    wchar_t* this_pc_on_desktop;
++    wchar_t* msg_this_pc_name_taken;
+     wchar_t* desktop;
+     wchar_t* documents;
+     wchar_t* exit;
+diff --git a/src/content_view.c b/src/content_view.c
+index 679d18f..711987d 100644
+--- a/src/content_view.c
++++ b/src/content_view.c
+@@ -122,7 +122,8 @@ static void freeMenuItems() {
+     numMenuItems = 0;    
+ }
+ 
+-void clearContentView() {    
++void clearContentView() {
++    showDrivesView(false);    
+     ListView_SetItemCountEx(hwndContentView, 0, 0);
+     ListView_DeleteColumn(hwndContentView, COLUMN_PATH_IDX);    
+     
+@@ -618,6 +619,7 @@ void createContentView() {
+     
+     OrigWndProc = (WNDPROC)SetWindowLongPtr(hwndContentView, GWLP_WNDPROC, (LONG_PTR)ContentViewWndProc);
+     createLVColumns();
++    createDrivesView();
+     UpdateWindow(hwndContentView);
+ }
+ 
+@@ -826,6 +828,11 @@ void refreshContentView() {
+     clearContentView();
+     UpdateWindow(hwndContentView);
+     
++    if (currPathFileNode->type == TYPE_COMPUTER) {
++        showDrivesView(true);
++        return;
++    }
++    
+     struct FileNode* child = currPathFileNode->children;
+     
+     numItems = getChildNodeCount(currPathFileNode);
+diff --git a/src/drives_view.c b/src/drives_view.c
+new file mode 100644
+index 0000000..541a5f5
+--- /dev/null
++++ b/src/drives_view.c
+@@ -0,0 +1,320 @@
++#include "main.h"
++
++#define HEADER_HEIGHT 32
++#define TILE_HEIGHT 56
++#define TILE_MIN_WIDTH 230
++#define TILE_MAX_WIDTH 280
++#define MAX_TILES 26
++
++struct DriveTile {
++    wchar_t name[3];
++    HICON icon;
++    uint64_t freeBytes;
++    uint64_t totalBytes;
++};
++
++static const wchar_t drivesViewClass[] = L"WFM-DrivesView";
++static struct DriveTile tiles[MAX_TILES];
++static int numTiles = 0;
++static int selectedTile = -1;
++static int scrollY = 0;
++
++extern struct FileNode* currPathFileNode;
++extern HINSTANCE globalHInstance;
++extern HWND hwndMain;
++extern HWND hwndContentView;
++
++HWND hwndDrivesView = NULL;
++
++static void clearTiles() {
++    for (int i = 0; i < numTiles; i++) {
++        if (tiles[i].icon) DestroyIcon(tiles[i].icon);
++    }
++    numTiles = 0;
++    selectedTile = -1;
++    scrollY = 0;
++}
++
++static void loadTiles() {
++    struct FileNode* child = currPathFileNode->children;
++    while (child && numTiles < MAX_TILES) {
++        struct DriveTile* tile = &tiles[numTiles++];
++        memset(tile, 0, sizeof(struct DriveTile));
++        wcsncpy(tile->name, child->name, 2);
++
++        wchar_t path[MAX_PATH] = {0};
++        swprintf_s(path, MAX_PATH, L"%ls\\", tile->name);
++
++        SHFILEINFO sfi = {0};
++        if (SHGetFileInfo(path, 0, &sfi, sizeof(SHFILEINFO), SHGFI_ICON | SHGFI_LARGEICON)) tile->icon = sfi.hIcon;
++
++        ULARGE_INTEGER freeBytes, totalBytes;
++        if (!isCDDrivePath(path) && GetDiskFreeSpaceExW(path, &freeBytes, &totalBytes, NULL)) {
++            tile->freeBytes = freeBytes.QuadPart;
++            tile->totalBytes = totalBytes.QuadPart;
++        }
++        child = child->sibling;
++    }
++}
++
++static int getColumns(int width) {
++    int columns = width / TILE_MIN_WIDTH;
++    return columns > 0 ? columns : 1;
++}
++
++static void getTileRect(int index, int width, RECT* rect) {
++    int columns = getColumns(width);
++    int tileWidth = width / columns;
++    if (tileWidth > TILE_MAX_WIDTH) tileWidth = TILE_MAX_WIDTH;
++
++    rect->left = (index % columns) * tileWidth + 4;
++    rect->top = HEADER_HEIGHT + (index / columns) * TILE_HEIGHT - scrollY;
++    rect->right = rect->left + tileWidth - 8;
++    rect->bottom = rect->top + TILE_HEIGHT - 4;
++}
++
++static int getTileAt(int x, int y) {
++    RECT client, rect;
++    GetClientRect(hwndDrivesView, &client);
++    POINT point = {x, y};
++    for (int i = 0; i < numTiles; i++) {
++        getTileRect(i, client.right, &rect);
++        if (PtInRect(&rect, point)) return i;
++    }
++    return -1;
++}
++
++static void setScroll(int newScrollY) {
++    RECT client;
++    GetClientRect(hwndDrivesView, &client);
++
++    int columns = getColumns(client.right);
++    int height = HEADER_HEIGHT + ((numTiles + columns - 1) / columns) * TILE_HEIGHT;
++    if (newScrollY > height - client.bottom) newScrollY = height - client.bottom;
++    if (newScrollY < 0) newScrollY = 0;
++    scrollY = newScrollY;
++
++    SCROLLINFO si = {0};
++    si.cbSize = sizeof(SCROLLINFO);
++    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
++    si.nMax = height - 1;
++    si.nPage = client.bottom;
++    si.nPos = scrollY;
++    SetScrollInfo(hwndDrivesView, SB_VERT, &si, TRUE);
++    InvalidateRect(hwndDrivesView, NULL, TRUE);
++}
++
++static void fillColor(HDC hdc, const RECT* rect, COLORREF color) {
++    SetBkColor(hdc, color);
++    ExtTextOutW(hdc, 0, 0, ETO_OPAQUE, rect, NULL, 0, NULL);
++}
++
++static void drawText(HDC hdc, int left, int top, int right, const wchar_t* text, COLORREF color) {
++    RECT rect = {left, top, right, top + 16};
++    SetTextColor(hdc, color);
++    DrawTextW(hdc, text, -1, &rect, DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
++}
++
++static void paintTile(HDC hdc, int index, int width) {
++    struct DriveTile* tile = &tiles[index];
++    RECT rect;
++    getTileRect(index, width, &rect);
++
++    if (index == selectedTile) fillColor(hdc, &rect, RGB(204, 232, 255));
++    SetBkMode(hdc, TRANSPARENT);
++
++    if (tile->icon) DrawIconEx(hdc, rect.left + 6, rect.top + 10, tile->icon, 32, 32, 0, NULL, DI_NORMAL);
++
++    int left = rect.left + 46;
++    int right = rect.right - 8;
++
++    wchar_t label[64] = {0};
++    swprintf_s(label, 64, L"%ls (%ls)", isCDDrivePath(tile->name) ? lc_str.cd_drive : lc_str.local_disk, tile->name);
++    drawText(hdc, left, rect.top + 3, right, label, RGB(0, 0, 0));
++
++    if (tile->totalBytes == 0) return;
++
++    RECT bar = {left, rect.top + 21, right, rect.top + 33};
++    fillColor(hdc, &bar, RGB(230, 230, 230));
++    uint64_t used = tile->totalBytes - tile->freeBytes;
++    bar.right = left + (int)((double)(right - left) * used / tile->totalBytes);
++    fillColor(hdc, &bar, tile->freeBytes < tile->totalBytes / 10 ? RGB(218, 38, 38) : RGB(38, 160, 218));
++    SetBkMode(hdc, TRANSPARENT);
++
++    wchar_t freeText[32] = L"0 bytes";
++    wchar_t totalText[32] = L"0 bytes";
++    formatFileSize(tile->freeBytes, freeText);
++    formatFileSize(tile->totalBytes, totalText);
++
++    wchar_t space[96] = {0};
++    swprintf_s(space, 96, lc_str.free_of, freeText, totalText);
++    drawText(hdc, left, rect.top + 35, right, space, RGB(96, 96, 96));
++}
++
++static void paintDrivesView(HWND hwnd) {
++    PAINTSTRUCT ps;
++    HDC hdc = BeginPaint(hwnd, &ps);
++    RECT client;
++    GetClientRect(hwnd, &client);
++    fillColor(hdc, &client, RGB(255, 255, 255));
++
++    HGDIOBJ oldFont = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
++    SetBkMode(hdc, TRANSPARENT);
++
++    wchar_t header[64] = {0};
++    swprintf_s(header, 64, L"%ls (%d)", lc_str.devices_and_drives, numTiles);
++    drawText(hdc, 10, 10 - scrollY, client.right, header, RGB(30, 57, 119));
++
++    SIZE size = {0};
++    GetTextExtentPoint32W(hdc, header, wcslen(header), &size);
++    RECT line = {18 + size.cx, 18 - scrollY, client.right - 10, 19 - scrollY};
++    if (line.right > line.left) fillColor(hdc, &line, RGB(226, 226, 226));
++
++    for (int i = 0; i < numTiles; i++) paintTile(hdc, i, client.right);
++
++    SelectObject(hdc, oldFont);
++    EndPaint(hwnd, &ps);
++}
++
++static void openTile(int index) {
++    if (index < 0 || index >= numTiles) return;
++
++    wchar_t path[MAX_PATH] = {0};
++    swprintf_s(path, MAX_PATH, L"%ls\\", tiles[index].name);
++    if (!isPathExists(path)) {
++        navigateRefresh(); /* the drive is gone: list the drives again */
++        return;
++    }
++
++    struct FileNode* child = currPathFileNode->children;
++    while (child) {
++        if (wcsncmp(child->name, tiles[index].name, 2) == 0) {
++            openFileNode(child);
++            return;
++        }
++        child = child->sibling;
++    }
++}
++
++static LRESULT CALLBACK DrivesViewWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
++    switch (msg) {
++        case WM_PAINT:
++            paintDrivesView(hwnd);
++            return 0;
++        case WM_ERASEBKGND:
++            return 1;
++        case WM_SIZE:
++            if (hwndDrivesView) setScroll(scrollY);
++            return 0;
++        case WM_LBUTTONDOWN:
++            SetFocus(hwnd);
++            selectedTile = getTileAt((short)LOWORD(lParam), (short)HIWORD(lParam));
++            InvalidateRect(hwnd, NULL, TRUE);
++            return 0;
++        case WM_LBUTTONDBLCLK:
++            openTile(getTileAt((short)LOWORD(lParam), (short)HIWORD(lParam)));
++            return 0;
++        case WM_KEYDOWN:
++            if (wParam == VK_RETURN) openTile(selectedTile);
++            return 0;
++        case WM_MOUSEWHEEL:
++            setScroll(scrollY - ((short)HIWORD(wParam) > 0 ? TILE_HEIGHT : -TILE_HEIGHT));
++            return 0;
++        case WM_VSCROLL: {
++            RECT client;
++            GetClientRect(hwnd, &client);
++            int position = scrollY;
++            switch (LOWORD(wParam)) {
++                case SB_LINEUP: position -= TILE_HEIGHT; break;
++                case SB_LINEDOWN: position += TILE_HEIGHT; break;
++                case SB_PAGEUP: position -= client.bottom; break;
++                case SB_PAGEDOWN: position += client.bottom; break;
++                case SB_THUMBTRACK: position = (short)HIWORD(wParam); break;
++            }
++            setScroll(position);
++            return 0;
++        }
++    }
++    return DefWindowProc(hwnd, msg, wParam, lParam);
++}
++
++/* master copy of the shortcut, written by the app at every start */
++static const wchar_t masterIconPath[] = L"C:\\windows\\this-pc.lnk";
++
++static void getDesktopIconPath(wchar_t* path) {
++    swprintf_s(path, MAX_PATH, L"%ls\\This PC.lnk", getDesktopPath());
++}
++
++/* size of the file, or 0 if it cannot be read or does not fit */
++static DWORD readSmallFile(const wchar_t* path, char* buffer, DWORD capacity) {
++    HANDLE handle = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
++    if (handle == INVALID_HANDLE_VALUE) return 0;
++    DWORD size = 0;
++    if (!ReadFile(handle, buffer, capacity, &size, NULL) || size == capacity) size = 0;
++    CloseHandle(handle);
++    return size;
++}
++
++/* true only for the shortcut made for This PC: same bytes as the master copy */
++static bool isThisPCShortcut(const wchar_t* path) {
++    char expected[1024], actual[1024];
++    DWORD expectedSize = readSmallFile(masterIconPath, expected, sizeof(expected));
++    DWORD actualSize = readSmallFile(path, actual, sizeof(actual));
++    return expectedSize > 0 && expectedSize == actualSize && memcmp(expected, actual, actualSize) == 0;
++}
++
++bool isDesktopIconShown() {
++    wchar_t iconPath[MAX_PATH] = {0};
++    getDesktopIconPath(iconPath);
++    return isThisPCShortcut(iconPath);
++}
++
++/* one fixed file name, so the icon cannot be duplicated; any other file is left alone */
++void toggleDesktopIcon() {
++    wchar_t iconPath[MAX_PATH] = {0};
++    getDesktopIconPath(iconPath);
++
++    if (GetFileAttributesW(iconPath) != INVALID_FILE_ATTRIBUTES) {
++        if (isThisPCShortcut(iconPath)) DeleteFileW(iconPath);
++        else MessageBoxW(hwndMain, lc_str.msg_this_pc_name_taken, lc_str.alert, MB_OK);
++        return;
++    }
++
++    /* prepare the file outside the desktop, so the desktop only sees the finished one */
++    static const wchar_t tmpPath[] = L"C:\\windows\\this-pc.tmp";
++    if (CopyFileW(masterIconPath, tmpPath, FALSE)) MoveFileExW(tmpPath, iconPath, 0);
++}
++
++void createDrivesView() {
++    WNDCLASSEX wcx = {0};
++    wcx.cbSize = sizeof(wcx);
++    wcx.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
++    wcx.lpfnWndProc = &DrivesViewWndProc;
++    wcx.hInstance = globalHInstance;
++    wcx.hCursor = LoadCursor(NULL, IDC_ARROW);
++    wcx.lpszClassName = drivesViewClass;
++    RegisterClassEx(&wcx);
++
++    hwndDrivesView = CreateWindowEx(0, drivesViewClass, NULL, WS_CHILD | WS_CLIPSIBLINGS | WS_BORDER,
++                                    0, 0, 0, 0, hwndMain, (HMENU)NULL, globalHInstance, NULL);
++}
++
++void showDrivesView(bool show) {
++    clearTiles();
++    if (show) {
++        loadTiles();
++        ShowWindow(hwndContentView, SW_HIDE);
++        ShowWindow(hwndDrivesView, SW_SHOW);
++        setScroll(0);
++
++        wchar_t statusText[32] = {0};
++        swprintf_s(statusText, 32, L"%d %ls", numTiles, lc_str.items);
++        setStatusbarText(statusText);
++    }
++    else {
++        bool hadFocus = GetFocus() == hwndDrivesView;
++        ShowWindow(hwndDrivesView, SW_HIDE);
++        ShowWindow(hwndContentView, SW_SHOW);
++        if (hadFocus) SetFocus(hwndContentView); /* keyboard goes back to the file list */
++    }
++}
+diff --git a/src/main.c b/src/main.c
+index 7ca1979..224e8a9 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -80,6 +80,9 @@ void mainMenuCommand(WPARAM wParam) {
+         case ID_VIEW_LIST:
+             setViewStyle(STYLE_LIST);
+             break;
++        case ID_VIEW_THIS_PC_ICON:
++            toggleDesktopIcon();
++            break;
+         case ID_VIEW_DETAILS:
+             setViewStyle(STYLE_DETAILS);
+             break;                      
+@@ -114,7 +117,8 @@ void resizeControls() {
+     SetWindowPos(hwndSizebar, NULL, treeviewRect.right, navbarRect.bottom, sizebarWidth, treeviewHeight, SWP_NOZORDER);
+     
+     int contentViewX = treeviewRect.right + sizebarWidth;
+-    SetWindowPos(hwndContentView, NULL, contentViewX, navbarRect.bottom, rect.right - contentViewX, treeviewHeight, SWP_NOZORDER);  
++    SetWindowPos(hwndContentView, NULL, contentViewX, navbarRect.bottom, rect.right - contentViewX, treeviewHeight, SWP_NOZORDER);
++    SetWindowPos(hwndDrivesView, NULL, contentViewX, navbarRect.bottom, rect.right - contentViewX, treeviewHeight, SWP_NOZORDER);  
+ }
+ 
+ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+@@ -133,6 +137,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+             }
+             break;
+         }
++        case WM_INITMENUPOPUP: {
++            CheckMenuItem((HMENU)wParam, ID_VIEW_THIS_PC_ICON, MF_BYCOMMAND | (isDesktopIconShown() ? MF_CHECKED : MF_UNCHECKED));
++            break;
++        }
+         case WM_SYSCOMMAND: {
+             switch (LOWORD(wParam)) {
+                 case ID_HELP_ABOUT: {
+@@ -230,6 +238,8 @@ static void createMainMenu() {
+     AppendMenu(hmView, MF_STRING, ID_VIEW_SMALLICONS, lc_str.small_icons);
+     AppendMenu(hmView, MF_STRING, ID_VIEW_LIST, lc_str.list);
+     AppendMenu(hmView, MF_STRING, ID_VIEW_DETAILS, lc_str.details);
++    AppendMenu(hmView, MF_SEPARATOR, 0, NULL);
++    AppendMenu(hmView, MF_STRING, ID_VIEW_THIS_PC_ICON, lc_str.this_pc_on_desktop);
+     
+     HMENU hmHelp = CreatePopupMenu();
+     AppendMenu(hmHelp, MF_STRING, ID_HELP_ABOUT, lc_str.about);
